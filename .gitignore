@@ -1,0 +1,6 @@
+.godot/
+rush/.godot/
+win/
+dist/
+*.log
+__pycache__/
