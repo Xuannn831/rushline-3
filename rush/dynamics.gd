@@ -223,7 +223,7 @@ func apply_car_impact(other_pos: Vector2, other_vel: Vector2, mass_ratio: float 
  var car_right=Vector2(-fwd.y,fwd.x)
  var n=diff/dist if dist>0.001 else -fwd
  var dir=1. if v>=0. else -1.
- var my_vel=Vector2.from_angle(heading-slide*dir)*v
+ var my_vel=Vector2.from_angle(heading-slide*0.42*dir)*v
  var rel_v=my_vel-other_vel
  var closing=maxf(0.,-rel_v.dot(n))
  var mr=clampf(mass_ratio/(1.0+maxf(0.1,mass_ratio)),0.25,0.85)
@@ -397,10 +397,13 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  var air_ctrl=0.72 if airborne else 1.0
  var drift_factor=1.0+_drift_bias*0.30
  var grip=cfg[5]*_grip_mul*exit_grip*(.80 if near[3]>6.65 else 1.)*(1.0-maxf(0.,_drift_bias)*0.06)
- var lat_max=(15.4+minf(7.8,s*s*.00125))*grip
+ var lat_max=(15.8+minf(8.6,s*s*.00135))*grip
  var yaw_limit=minf(s/4.45,lat_max/maxf(1.,s))
  var desired=steer_cmd*yaw_limit*dir*cfg[7]*_steer_mul*air_ctrl
- var drift_yaw_mul=lerpf(1.0,(1.28 if model==4 else 1.20)*(1.0+0.08*_drift_bias),_drift_state)
+ # Speed-scaled drift turn-in authority: stays calm at low speed, carves corners crisply at high speed
+ var hi_spd_drift=lerpf(1.0,1.32,clampf((s-24.)/44.,0.,1.))
+ var base_drift_mul=(1.34 if model==4 else 1.26)*(1.0+0.08*_drift_bias)*hi_spd_drift
+ var drift_yaw_mul=lerpf(1.0,base_drift_mul,_drift_state)
  desired*=drift_yaw_mul
  # Smooth continuous countersteer blend (no abrupt threshold step)
  var counter_w=clampf((-steering*slide-0.02)*4.0,0.,1.)*clampf((absf(slide)-0.12)/0.22,0.,1.)
@@ -410,7 +413,7 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  # Gentle straight-line stabilization only after player actually releases steering (>0.28s)
  if assist and not hand and not airborne and _no_steer_t>0.28 and absf(delta)<.28 and v>6. and absf(steering)<.08 and absf(slide)<.12:
   desired+=clampf(delta*(1.65 if assist==2 else 1.15),-.38*yaw_limit,.38*yaw_limit)
- var yaw_rate=lerpf(10.5,6.8,_drift_state) if x!=0 else lerpf(11.5,5.8,_drift_state)
+ var yaw_rate=lerpf(10.5,8.2,_drift_state) if x!=0 else lerpf(11.5,6.2,_drift_state)
  yaw=lerpf(yaw,desired,1.-exp(-h*yaw_rate))
 
  # Smooth cornering drive retention (keeps momentum flowing through bends instead of bogging down)
@@ -434,7 +437,8 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  elif gas and v<-.1:force=14.2*_brake_mul
  elif assisted:force=-10.8*_brake_mul
  elif gas:force=power
- if hand:force=-dir*4.8*_brake_mul
+ # Speed-scaled handbrake: gentle scrub at mid speed, decisive corner-entry slowdown at high speed
+ if hand:force=-dir*(6.2+minf(7.8,maxf(0.,s-26.)*.24))*_brake_mul
  var drag=.32+s*s*.00045+(.026*s if not gas else 0.)+scrub+(2.2 if near[3]>6.35 else 0.)
  var acc=force-dir*drag-9.81*grade
  var u=v+acc*h
@@ -454,7 +458,7 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  if counter_w>0.01:
   var hold_tail=slide*0.58+steer_cmd*0.14
   tail=lerpf(tail,hold_tail,counter_w)
- var slide_rate=lerpf(6.2,3.8,_drift_state)
+ var slide_rate=lerpf(6.2,4.4,_drift_state)
  if counter_w>0.2:
   slide_rate=lerpf(slide_rate,3.4,counter_w)
  slide=lerpf(slide,tail*minf(1.,s/14.),1.-exp(-h*slide_rate))
@@ -469,7 +473,8 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  slip=lerpf(slip,clampf(absf(slide)*1.55+maxf(0.,effort-.86)*1.6+(.48 if hand else 0.),0.,1.),h*10.)
 
  heading=wrapf(heading+yaw*h,-PI,PI)
- var vel=Vector2.from_angle(heading-slide*dir)*v
+ # Retain front-axle cornering bite during drift so high-speed handbrake turns carve the apex instead of washing wide
+ var vel=Vector2.from_angle(heading-slide*0.42*dir)*v
  pos+=vel*h
  near=map.nearest(pos)
 
