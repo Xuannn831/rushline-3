@@ -80,6 +80,8 @@ var _prev_road_vy: float = 0.
 var drift_angle: float = 0.
 var drift_exit_boost: float = 0.
 var _drift_hold: float = 0.
+var _drift_state: float = 0.
+var _no_steer_t: float = 0.
 
 # Transmission, rev-limiter & audio/camera event pulses
 var manual_gear: bool = false
@@ -175,7 +177,7 @@ func reset(r,d,sign_dir=1):
  grade=sign_dir*r.slope(d)
  susp_y=0.;susp_v=0.;airborne=false;air_time=0.;last_air_time=0.;landing_shock=0.
  pitch_angle=0.;roll_angle=0.;_world_y=height;_world_vy=0.;_prev_road_vy=0.
- drift_angle=0.;drift_exit_boost=0.;_drift_hold=0.
+ drift_angle=0.;drift_exit_boost=0.;_drift_hold=0.;_drift_state=0.;_no_steer_t=0.
  redline_cut=0.;perfect_shift_timer=0.;backfire_pulse=0.;bov_pulse=0.;nitro_ignite_pulse=0.;shift_kick=0.
  _was_using_nos=false;_prev_gas=false;_liftoff_cd=0.
  scrape_intensity=0.;scrape_side=0;impact_strength=0.;impact_side=0;hitstop_req=0.
@@ -357,35 +359,61 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
   redline_cut=0.0
  rpm=lerpf(rpm,target_rpm,1.-exp(-h*17.))
 
- # Steering ramp
+ # Smooth AAA keyboard steering (exponential damping + speed-sensitive non-linear curve)
  if x==0 or signf(x)!=last:hold=0.
  last=signf(x)
  hold+=h
- # A short input is a trim. Larger steering authority ramps in on sustained input.
- var travel=clampf(hold*sensitivity/(.24+.1*minf(1.,s/36.)),0.,1.)
- var target=x*(.16+.84*travel)
- steering=move_toward(steering,target,h*(11. if x==0 or steering*x<0 else 4.35*sensitivity))
+ if x==0:
+  _no_steer_t=minf(2.0,_no_steer_t+h)
+ else:
+  _no_steer_t=0.
+ var speed_t=clampf(s/62.0,0.,1.)
+ var steer_rate: float
+ if x==0:
+  # Gentle self-centering so quick keyboard taps flow into a smooth arc instead of snapping to zero
+  steer_rate=lerpf(6.4,5.0,speed_t)
+ elif steering*x<0.:
+  # Crisp countersteer transition without violent snap
+  steer_rate=lerpf(9.2,6.8,speed_t)*sensitivity
+ else:
+  steer_rate=lerpf(6.8,4.4,speed_t)*sensitivity
+ steering=lerpf(steering,float(x),1.-exp(-h*steer_rate))
+ if x==0 and absf(steering)<0.004:
+  steering=0.
+ # Speed-sensitive S-curve: fine precision at high speed, full authority on deep turns
+ var s_abs=absf(steering)
+ var steer_cmd=signf(steering)*lerpf(s_abs,s_abs*s_abs,0.36*speed_t)
 
- # Lateral grip, drift bias & countersteer stability
+ # Continuous drift state (progressive entry via handbrake, graceful sustain & release)
+ var wants_drift=(hand and s>10.) or (_drift_bias>0.25 and stop and not reverse and s_abs>0.65 and s>22.)
+ if wants_drift:
+  _drift_state=lerpf(_drift_state,1.0,1.-exp(-h*(5.2 if hand else 3.2)))
+ else:
+  var decay_rate=1.65 if (absf(slide)>0.14 and gas and s>14.) else 4.2
+  _drift_state=lerpf(_drift_state,0.0,1.-exp(-h*decay_rate))
+
+ # Lateral grip, smooth cornering authority & progressive countersteer stability
  var exit_grip=1.08 if drift_exit_boost>0. else 1.0
  var air_ctrl=0.72 if airborne else 1.0
- var drift_factor=1.0+_drift_bias*0.42
- var grip=cfg[5]*_grip_mul*exit_grip*(.78 if near[3]>6.65 else 1.)*(1.0-maxf(0.,_drift_bias)*0.08)
- var lat_max=(14.6+minf(6.7,s*s*.00116))*grip
- var yaw_limit=minf(s/4.65,lat_max/maxf(1.,s))
- var desired=steering*yaw_limit*dir*cfg[7]*_steer_mul*air_ctrl
- if hand:desired*=(1.65 if model==4 else 1.49)*(1.0+0.15*_drift_bias)
- # Countersteer stabilization: steering opposite to active drift holds a clean controllable arc
- var countersteering=absf(slide)>0.16 and s>12. and steering*slide<-0.02
- if countersteering:
-  desired*=0.68
+ var drift_factor=1.0+_drift_bias*0.30
+ var grip=cfg[5]*_grip_mul*exit_grip*(.80 if near[3]>6.65 else 1.)*(1.0-maxf(0.,_drift_bias)*0.06)
+ var lat_max=(15.4+minf(7.8,s*s*.00125))*grip
+ var yaw_limit=minf(s/4.45,lat_max/maxf(1.,s))
+ var desired=steer_cmd*yaw_limit*dir*cfg[7]*_steer_mul*air_ctrl
+ var drift_yaw_mul=lerpf(1.0,(1.28 if model==4 else 1.20)*(1.0+0.08*_drift_bias),_drift_state)
+ desired*=drift_yaw_mul
+ # Smooth continuous countersteer blend (no abrupt threshold step)
+ var counter_w=clampf((-steering*slide-0.02)*4.0,0.,1.)*clampf((absf(slide)-0.12)/0.22,0.,1.)
+ desired*=lerpf(1.0,0.74,counter_w)
  var delta=wrapf(near[4].angle()-heading,-PI,PI)
  if absf(delta)>PI*.5:delta=wrapf(delta+PI,-PI,PI)
- if assist and not hand and not airborne and x==0 and absf(delta)<.48 and v>4. and absf(steering)<.12:
-  desired+=clampf(delta*(3.25 if assist==2 else 2.64),-.82*yaw_limit,.82*yaw_limit)
- yaw=lerpf(yaw,desired,1.-exp(-h*(8.8 if hand else 11. if countersteering else 17. if x==0 else 13.)))
+ # Gentle straight-line stabilization only after player actually releases steering (>0.28s)
+ if assist and not hand and not airborne and _no_steer_t>0.28 and absf(delta)<.28 and v>6. and absf(steering)<.08 and absf(slide)<.12:
+  desired+=clampf(delta*(1.65 if assist==2 else 1.15),-.38*yaw_limit,.38*yaw_limit)
+ var yaw_rate=lerpf(10.5,6.8,_drift_state) if x!=0 else lerpf(11.5,5.8,_drift_state)
+ yaw=lerpf(yaw,desired,1.-exp(-h*yaw_rate))
 
- # Give the front tires priority. At the friction limit reduce longitudinal force first.
+ # Smooth cornering drive retention (keeps momentum flowing through bends instead of bogging down)
  var effort=clampf(absf(yaw)*s/maxf(0.1,lat_max),0.,1.)
  var ratio_accel=1.0-0.08*_gear_ratio
  var launch_eff=cfg[3]*_launch_mul*ratio_accel
@@ -398,15 +426,15 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  if manual_gear and redline_cut>0.5:
   drive*=0.22
  drive+=6.7*_nitro_power*boost
- var power=drive*sqrt(maxf(.09,1.-.94*effort*effort))*(0.35 if airborne else 1.0)
- var scrub=effort*effort*maxf(0.,s-21.)*.115*(0.72 if countersteering else 1.0)
+ var power=drive*sqrt(maxf(.28,1.-.72*effort*effort))*(0.35 if airborne else 1.0)
+ var scrub=effort*effort*maxf(0.,s-24.)*.078*(1.0-0.30*counter_w)
  var force=0.
  if stop and not reverse:force=-14.4*_brake_mul if v>0 else 0.
  elif reverse:force=-5.3
  elif gas and v<-.1:force=14.2*_brake_mul
  elif assisted:force=-10.8*_brake_mul
  elif gas:force=power
- if hand:force=-dir*8.3*_brake_mul
+ if hand:force=-dir*4.8*_brake_mul
  var drag=.32+s*s*.00045+(.026*s if not gas else 0.)+scrub+(2.2 if near[3]>6.35 else 0.)
  var acc=force-dir*drag-9.81*grade
  var u=v+acc*h
@@ -416,28 +444,29 @@ func step(h,x,gas,stop,hand,nos,sprint=false):
  v=clampf(u,-14.,vmax_nos if use else maxf(vmax,s-h*3.))
  accel=lerpf(accel,(v-dir*s)/h,1.-exp(-10.*h))
 
- # Controllable drift build-up & exit reward
- var tail=steering*(.021+.068*effort**4)*(1.24 if model==4 else 1.)*drift_factor
- # Trail-braking weight transfer into drift when committed to cornering
- if stop and not reverse and not hand and absf(steering)>0.45 and s>18.0:
-  var brake_kick=clampf((_drift_bias+0.4)*0.32,0.,0.42)*steering*minf(1.,(s-16.)/30.)
-  tail=clampf(tail+brake_kick,-0.68,0.68)
- if hand:
-  tail=clampf(steering*(1.04+0.14*_drift_bias)+slide*.51,-.88,.88)
- elif countersteering:
-  # Hold drift smoothly under countersteer instead of violent snap-back
-  tail=slide*0.62+steering*0.18
- var slide_rate=5.2 if hand else 4.2 if countersteering else (8.6 if assist else 4.8)
- slide=lerpf(slide,tail*minf(1.,s/12.),1.-exp(-h*slide_rate))
+ # Progressive, controllable drift angle (20-30 deg sweet spot instead of twitchy spin-outs)
+ var grip_tail=steer_cmd*(.016+.052*effort*effort*effort)*(1.12 if model==4 else 1.)*drift_factor
+ var max_drift=(0.52 if model==4 else 0.44)*(1.0+0.12*_drift_bias)
+ var drift_dir=steer_cmd if absf(steer_cmd)>0.06 else (signf(slide)*0.65 if absf(slide)>0.08 else 0.)
+ var drift_tail=clampf(drift_dir*max_drift+slide*0.24,-max_drift,max_drift)
+ var tail=lerpf(grip_tail,drift_tail,_drift_state)
+ # Smoothly hold & straighten arc under countersteer
+ if counter_w>0.01:
+  var hold_tail=slide*0.58+steer_cmd*0.14
+  tail=lerpf(tail,hold_tail,counter_w)
+ var slide_rate=lerpf(6.2,3.8,_drift_state)
+ if counter_w>0.2:
+  slide_rate=lerpf(slide_rate,3.4,counter_w)
+ slide=lerpf(slide,tail*minf(1.,s/14.),1.-exp(-h*slide_rate))
  drift_angle=slide
- if absf(slide)>0.18 and s>12. and not airborne:
+ if absf(slide)>0.14 and s>12. and not airborne:
   _drift_hold=minf(3.0,_drift_hold+h)
- elif _drift_hold>0.45 and absf(slide)<0.10 and gas and contact<=0. and not airborne:
+ elif _drift_hold>0.45 and absf(slide)<0.09 and gas and contact<=0. and not airborne:
   drift_exit_boost=0.65
   _drift_hold=0.
- elif absf(slide)<0.08 or s<8. or contact>0.:
+ elif absf(slide)<0.07 or s<8. or contact>0.:
   _drift_hold=maxf(0.,_drift_hold-h*2.5)
- slip=lerpf(slip,clampf(absf(slide)*1.35+maxf(0.,effort-.88)*2.+(.68 if hand else 0.),0.,1.),h*10.)
+ slip=lerpf(slip,clampf(absf(slide)*1.55+maxf(0.,effort-.86)*1.6+(.48 if hand else 0.),0.,1.),h*10.)
 
  heading=wrapf(heading+yaw*h,-PI,PI)
  var vel=Vector2.from_angle(heading-slide*dir)*v

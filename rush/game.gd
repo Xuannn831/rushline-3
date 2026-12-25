@@ -537,8 +537,9 @@ func camera_update(dt):
  var step_dt=minf(dt,.05)
  var sf=[.65,1.,1.38][clampi(speed_feel,0,2)]
  var speed=clampf(absf(c.v)/86.,0.,1.)
- var heading=c.heading-c.slide*.76
- yaw=heading if snap else lerp_angle(yaw,heading,1.-exp(-dt*(9.5+speed*6.5)))
+ var heading=c.heading-c.slide*.52
+ var follow_rate=lerpf(7.8,5.0,clampf(absf(c.slide)*2.2,0.,1.))+speed*2.8
+ yaw=heading if snap else lerp_angle(yaw,heading,1.-exp(-dt*follow_rate))
  if c.impact_seq!=_cam_impact_seq:
   _cam_impact_seq=c.impact_seq
   if not snap:
@@ -556,9 +557,9 @@ func camera_update(dt):
  cam_lag=clampf(cam_lag+cam_lag_v*step_dt,-.65,1.25)
  var target_dip=-c.landing_shock*.24*sf-clampf(c.susp_y,-.15,.08)*.35
  cam_dip=lerpf(cam_dip,target_dip,1.-exp(-dt*14.))
- var target_roll=clampf((-c.lateral*.0022-c.slide*.045)*sf,-.058,.058)
- cam_roll=lerpf(cam_roll,target_roll,1.-exp(-dt*10.))
- var vib_amp=(.005*speed*speed+.018*c.boost+.022*c.scrape_intensity+.014*(1. if c.surface==2 else 0.)*speed+.032*c.joint_pulse+.09*c.contact)*sf
+ var target_roll=clampf((-c.lateral*.0017-c.slide*.032)*sf,-.042,.042)
+ cam_roll=lerpf(cam_roll,target_roll,1.-exp(-dt*8.5))
+ var vib_amp=(.0038*speed*speed+.016*c.boost+.022*c.scrape_intensity+.013*(1. if c.surface==2 else 0.)*speed+.030*c.joint_pulse+.09*c.contact)*sf
  var vx=sin(t*37.)+sin(t*61.)*.6+cos(t*97.)*.35
  var vy=cos(t*43.)+sin(t*73.)*.55+sin(t*109.)*.30
  var shake=Vector3(vx,vy,0.)*(vib_amp*.55)
