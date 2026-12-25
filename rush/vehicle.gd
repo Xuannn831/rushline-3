@@ -515,7 +515,9 @@ func drive(c):
  body.rotation.x=pitch
  body.position.y=stance_drop+sin(c.odometer*1.63)*.003-.015*c.slip+susp
  for i in wheels:i.rotation.x=c.spin
- for i in fronts:i.rotation.y=-c.steering*clampf(.61/(1.+c.v*c.v*.005),.072,.61)
+ var base_steer=-c.steering*clampf(.61/(1.+c.v*c.v*.005),.072,.61)
+ var drift_cs=clampf(c.slide*.58,-.46,.46)
+ for i in fronts:i.rotation.y=clampf(base_steer+drift_cs,-.64,.64)
 func get_rear_wheel_positions()->Array:
  var x=width-.116
  return [Vector3(-x,.02,axle),Vector3(x,.02,axle)]

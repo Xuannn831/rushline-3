@@ -229,7 +229,8 @@ func show_car(id,col):
 
 func sync_car():
  car.position=c.location()+Vector3.UP*.04
- car.rotation=Vector3(atan(c.grade),-c.heading-PI*.5,0.)
+ var vis_slip=c.slide*.56 if state=="drive" else 0.
+ car.rotation=Vector3(atan(c.grade),-(c.heading+vis_slip)-PI*.5,0.)
  if state not in ["home","garage","starter"]:car.drive(c)
 
 func message(s,sec=2.2):
@@ -537,8 +538,8 @@ func camera_update(dt):
  var step_dt=minf(dt,.05)
  var sf=[.65,1.,1.38][clampi(speed_feel,0,2)]
  var speed=clampf(absf(c.v)/86.,0.,1.)
- var heading=c.heading-c.slide*.52
- var follow_rate=lerpf(7.8,5.0,clampf(absf(c.slide)*2.2,0.,1.))+speed*2.8
+ var heading=c.heading-c.slide*.25
+ var follow_rate=lerpf(8.0,4.6,clampf(absf(c.slide)*2.2,0.,1.))+speed*2.8
  yaw=heading if snap else lerp_angle(yaw,heading,1.-exp(-dt*follow_rate))
  if c.impact_seq!=_cam_impact_seq:
   _cam_impact_seq=c.impact_seq
