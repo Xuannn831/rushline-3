@@ -10,6 +10,24 @@ const LIGHT=Color(.91,1.,1.,.59)
 const RED=Color(1.,0.,0.,.72)
 const TIRE=Color(.059,.064,.073,.33)
 const FIRE=Color(.03,.03,.04,.21)
+const NEON_COLORS=[
+ Color(0.,0.,0.,0.),
+ Color(.08,.94,1.,.03),
+ Color(1.,.44,.06,.03),
+ Color(1.,.14,.80,.03),
+ Color(.42,1.,.14,.03),
+ Color(.86,.95,1.,.03)
+]
+const RIM_COLORS=[
+ Color(.52,.58,.64,.08),
+ Color(.055,.065,.085,.34),
+ Color(.86,.67,.22,.08),
+ Color(.58,.38,.21,.08),
+ Color(.92,.95,.98,.08)
+]
+const EXHAUST_X=[.163,.607,.369,.573,.609,.103]
+static var _neon_shader:Shader=null
+static var _beam_shader:Shader=null
 var mat
 var body
 var wheels=[]
@@ -29,28 +47,156 @@ var detail
 var day=false
 var stripes=0
 var panel
+var visual_cfg:Dictionary={}
+var time_mode:int=0
+var headlight_quality:int=1
+var stance_drop:float=0.
+var camber_rad:float=0.
+var neon_glow:MeshInstance3D=null
+var neon_glow_mat:ShaderMaterial=null
+var beam_mesh:MeshInstance3D=null
+var beam_mat:ShaderMaterial=null
+var headlight_spot:SpotLight3D=null
 func paint(c):
  col=Color(c);col.a=1.
-func setup(car_id,color,sky,reduced=false):
+func setup(car_id,color,sky,reduced=false,vcfg={}):
  id=car_id
  low=reduced
+ visual_cfg=vcfg if vcfg is Dictionary else {}
  var cfg=Drive.SPEC[id]
  half=cfg[0]*.5;width=cfg[1]*.5;high=cfg[2];axle=half*[.594,.595,.608,.593,.603,.61][id]
+ var stance_idx=clampi(int(visual_cfg.get("stance",0)),0,2)
+ stance_drop=[0.,-.04,-.08][stance_idx]
+ camber_rad=[0.,.012,.032][stance_idx]
+ var finish_idx=clampi(int(visual_cfg.get("finish",0)),0,3)
+ var neon_idx=clampi(int(visual_cfg.get("neon",0)),0,NEON_COLORS.size()-1)
  paint(color)
  mat=ShaderMaterial.new()
  mat.shader=preload("res://coach.gdshader")
  mat.set_shader_parameter("pano",sky)
+ mat.set_shader_parameter("finish",float(finish_idx))
+ mat.set_shader_parameter("night",1. if time_mode==2 else 0.)
+ mat.set_shader_parameter("backfire",0.)
  m=Batch.new(mat)
  body=Node3D.new()
+ body.position.y=stance_drop
  add_child(body)
  shell()
  glass()
  trim()
+ if neon_idx>0:
+  _add_neon_strips(NEON_COLORS[neon_idx])
  m.make(body,true)
  for s in [-1,1]:
   for z in [-axle,axle]:
    wheel(s,z)
  shadow()
+ if neon_idx>0:
+  _build_neon_glow(NEON_COLORS[neon_idx])
+ _build_headlights()
+ _update_headlights()
+func _ensure_shaders():
+ if _neon_shader==null:
+  _neon_shader=Shader.new()
+  _neon_shader.code="""shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never,blend_add;
+uniform vec3 glow_color=vec3(0.08,0.94,1.0);
+uniform float night=0.0;
+void fragment(){
+ vec2 p=(UV-0.5)*2.0;
+ float d=length(max(abs(p)-vec2(0.32,0.52),vec2(0.0)));
+ float radial=exp(-d*d*6.5)*(1.0-smoothstep(0.08,1.05,length(p*vec2(0.95,0.92))));
+ float alpha=radial*(0.28+0.44*night);
+ ALBEDO=glow_color*(1.05+0.65*night);
+ ALPHA=alpha;
+}"""
+ if _beam_shader==null:
+  _beam_shader=Shader.new()
+  _beam_shader.code="""shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never,blend_add;
+uniform float intensity=1.0;
+void fragment(){
+ float z=clamp(UV.y,0.0,1.0);
+ float x=(UV.x-0.5)*2.0;
+ float spread=mix(0.24,1.0,z);
+ float left_x=(x+mix(0.14,0.28,z))/spread;
+ float right_x=(x-mix(0.14,0.28,z))/spread;
+ float beam_l=exp(-left_x*left_x*4.2);
+ float beam_r=exp(-right_x*right_x*4.2);
+ float cone=clamp(beam_l+beam_r,0.0,1.25);
+ float along=smoothstep(0.0,0.09,z)*pow(1.0-z,1.45);
+ float core=exp(-x*x*2.4)*pow(1.0-z,2.1)*0.45;
+ float a=clamp((cone*along*0.42+core)*intensity,0.0,0.68);
+ ALBEDO=mix(vec3(0.95,0.97,1.0),vec3(0.76,0.88,1.0),z);
+ ALPHA=a;
+}"""
+func _add_neon_strips(nc:Color):
+ for s in [-1.,1.]:
+  var x=width*s*.87
+  m.rail(Vector3(x,.142,-axle+.42),Vector3(x,.142,axle-.42),.036,.024,nc)
+ m.rail(Vector3(-width*.68,.145,-half+.11),Vector3(width*.68,.145,-half+.11),.032,.022,nc)
+ m.rail(Vector3(-width*.64,.145,half-.11),Vector3(width*.64,.145,half-.11),.032,.022,nc)
+func _build_neon_glow(nc:Color):
+ _ensure_shaders()
+ neon_glow_mat=ShaderMaterial.new()
+ neon_glow_mat.shader=_neon_shader
+ neon_glow_mat.set_shader_parameter("glow_color",Vector3(nc.r,nc.g,nc.b))
+ neon_glow_mat.set_shader_parameter("night",1. if time_mode==2 else 0.)
+ var b=Batch.new(neon_glow_mat)
+ var gx=width+1.05
+ var gz=half+.85
+ b.q(Vector3(-gx,.056,-gz),Vector3(gx,.056,-gz),Vector3(gx,.056,gz),Vector3(-gx,.056,gz),Color.WHITE)
+ neon_glow=b.make(self)
+func _build_headlights():
+ _ensure_shaders()
+ beam_mat=ShaderMaterial.new()
+ beam_mat.shader=_beam_shader
+ beam_mat.set_shader_parameter("intensity",0.65 if low else 1.0)
+ var b=Batch.new(beam_mat)
+ var reach=11.5 if low else 21.0
+ var near_w=width*1.05
+ var far_w=3.2 if low else 5.6
+ var z0=-half-.08
+ var z1=-half-reach
+ b.q(Vector3(-near_w,.08,z0),Vector3(near_w,.08,z0),Vector3(far_w,.26,z1),Vector3(-far_w,.26,z1),Color.WHITE,Vector2(0.,0.),Vector2(1.,1.))
+ beam_mesh=b.make(self)
+ if beam_mesh:
+  beam_mesh.visible=false
+ if not low:
+  headlight_spot=SpotLight3D.new()
+  headlight_spot.position=Vector3(0.,.74,-half-.14)
+  headlight_spot.rotation=Vector3(-.105,0.,0.)
+  headlight_spot.light_color=Color(.95,.97,1.)
+  headlight_spot.light_energy=2.7
+  headlight_spot.spot_range=38.
+  headlight_spot.spot_angle=37.
+  headlight_spot.spot_attenuation=1.32
+  headlight_spot.shadow_enabled=false
+  headlight_spot.visible=false
+  add_child(headlight_spot)
+func _update_headlights():
+ var is_night=time_mode==2
+ if beam_mesh:
+  beam_mesh.visible=is_night
+ if beam_mat:
+  var mult=[1.15,0.92,0.85][clampi(headlight_quality,0,2)]
+  beam_mat.set_shader_parameter("intensity",(.62 if low else mult))
+ if headlight_spot:
+  headlight_spot.visible=is_night and headlight_quality>=1 and not low
+  headlight_spot.spot_range=48. if headlight_quality>=2 else 36.
+  headlight_spot.light_energy=3.2 if headlight_quality>=2 else 2.6
+func set_time_mode(mode:int,sky_tex=null):
+ time_mode=clampi(mode,0,2)
+ if mat:
+  if sky_tex!=null:
+   mat.set_shader_parameter("pano",sky_tex)
+  mat.set_shader_parameter("night",1. if time_mode==2 else 0.)
+ if neon_glow_mat:
+  neon_glow_mat.set_shader_parameter("night",1. if time_mode==2 else 0.)
+ _update_headlights()
+func set_headlight_quality(q:int):
+ headlight_quality=clampi(q,0,2)
+ _update_headlights()
 func shadow():
  var sm=ShaderMaterial.new()
  sm.shader=preload("res://shadow.gdshader")
@@ -202,6 +348,44 @@ func ring(center,r,w,c,axis=2):
   var point=center+Vector3(cos(a)*r,sin(a)*r,0.)
   if j:m.rail(last,point,w,w,c)
   last=point
+func _build_spoiler(rear:float,depth:float,spoiler_idx:int):
+ if spoiler_idx==0:
+  return
+ for s in [-1.,1.]:
+  if spoiler_idx==1:
+   if id in [0,3,4,5]:
+    var h=depth+(.214 if id in [4,5] else .105)
+    m.rail(Vector3(.55*s,depth-.02,rear-.247),Vector3(.605*s,h,rear-.172),.081,.083,CARBON)
+    m.box(Vector3(s*.49,h,rear-.166),.99,.047,.185,BLACK,Basis(Vector3.RIGHT,-.14))
+    m.box(Vector3(s*.958,h,rear-.177),.024,.113,.231,col)
+   else:
+    m.rail(Vector3(0,depth+.016,rear-.046),Vector3(.829*s,depth+.054,rear-.036),.11,.045,col)
+  elif spoiler_idx==2:
+   # GT carbon wing
+   var h=depth+.255
+   var span_x=width*.99
+   m.rail(Vector3(.52*s,depth-.015,rear-.26),Vector3(.56*s,h-.01,rear-.15),.055,.115,CARBON)
+   m.box(Vector3(s*span_x*.5,h,rear-.12),span_x,.042,.235,CARBON,Basis(Vector3.RIGHT,-.17))
+   m.box(Vector3(s*span_x,h+.015,rear-.12),.028,.165,.295,CARBON,Basis(Vector3.UP,s*.04))
+   m.box(Vector3(s*(span_x+.016),h+.015,rear-.12),.010,.125,.245,col,Basis(Vector3.UP,s*.04))
+  else:
+   # Competition double-deck swan-neck wing
+   var h1=depth+.275
+   var h2=depth+.375
+   var span_x=width*1.04
+   # Swan-neck top-mounted uprights curving up & over mainplane
+   var p_base=Vector3(.46*s,depth-.015,rear-.30)
+   var p_mid=Vector3(.48*s,h1+.085,rear-.22)
+   var p_top=Vector3(.49*s,h1+.072,rear-.09)
+   m.rail(p_base,p_mid,.048,.095,CARBON)
+   m.rail(p_mid,p_top,.046,.072,CARBON)
+   m.rail(p_top,Vector3(.49*s,h1+.01,rear-.09),.042,.058,METAL)
+   # Lower mainplane + upper aggressive flap
+   m.box(Vector3(s*span_x*.5,h1,rear-.10),span_x,.038,.25,CARBON,Basis(Vector3.RIGHT,-.14))
+   m.box(Vector3(s*span_x*.48,h2,rear+.01),span_x*.96,.032,.145,CARBON,Basis(Vector3.RIGHT,-.29))
+   # Tall sculpted endplates with accent fin
+   m.box(Vector3(s*span_x,h1+.055,rear-.06),.028,.255,.355,CARBON,Basis(Vector3.UP,s*.05))
+   m.box(Vector3(s*(span_x+.016),h1+.06,rear-.06),.011,.19,.28,col,Basis(Vector3.UP,s*.05))
 func trim():
  var rear=half
  var front=-half
@@ -243,22 +427,18 @@ func trim():
    for j in 11:
     var x=s*(.273+j*.041)
     m.box(Vector3(x,depth-.231,rear+.045),.011,.113,.01,CARBON,Basis(Vector3.BACK,s*.36))
-  var exhaust=Vector3(s*[.163,.607,.369,.573,.609,.103][id],.324,rear+.073)
+  var exhaust=Vector3(s*EXHAUST_X[id],.324,rear+.073)
   ring(exhaust,.09,.033,METAL)
   ring(exhaust-Vector3.BACK*.008,.065,.035,FIRE)
   for j in 4:
    m.box(Vector3(s*(.071+.137*j),.162,rear+.035),.024,.168,.239,BLACK)
   m.rail(Vector3(.9*s,.218,front+.148),Vector3(.833*s,.206,front-.067),.052,.088,BLACK)
-  if id in [0,3,4,5]:
-   var h=depth+(.214 if id in [4,5] else .105)
-   m.rail(Vector3(.55*s,depth-.02,rear-.247),Vector3(.605*s,h,rear-.172),.081,.083,CARBON)
-   m.box(Vector3(s*.49,h,rear-.166),.99,.047,.185,BLACK,Basis(Vector3.RIGHT,-.14))
-   m.box(Vector3(s*.958,h,rear-.177),.024,.113,.231,col)
-  else:
-   m.rail(Vector3(0,depth+.016,rear-.046),Vector3(.829*s,depth+.054,rear-.036),.11,.045,col)
+ var spoiler_idx=clampi(int(visual_cfg.get("spoiler",1)),0,3)
+ _build_spoiler(rear,depth,spoiler_idx)
 func wheel(s,z):
  var w=Node3D.new()
  w.position=Vector3((width-.116)*s,rubber,z)
+ w.rotation.z=-s*camber_rad
  add_child(w)
  var spin=Node3D.new()
  w.add_child(spin)
@@ -267,6 +447,10 @@ func wheel(s,z):
  var mesh=Batch.new(mat)
  var n=16 if low else 36
  var outer=.153
+ var has_rim_col=visual_cfg.has("rim_color")
+ var rim_col_idx=clampi(int(visual_cfg.get("rim_color",0)),0,RIM_COLORS.size()-1)
+ var rim_col=RIM_COLORS[rim_col_idx] if has_rim_col else METAL
+ var spoke_back=BLACK if rim_col_idx==1 else CARBON
  for j in n:
   var u=TAU*j/n;var v=TAU*(j+1)/n
   var a=Vector3(0,cos(u),sin(u))
@@ -277,32 +461,67 @@ func wheel(s,z):
   mesh.q(a*rubber-c,b*rubber-c,b*rubber+c,a*rubber+c,TIRE)
   mesh.q(a*rubber+c,b*rubber+c,b*.324+e,a*.324+e,TIRE)
   mesh.q(a*.324+e,b*.324+e,b*.268+e,a*.268+e,BLACK)
-  mesh.q(a*.268+e,b*.268+e,b*.248+e,a*.248+e,METAL)
+  mesh.q(a*.268+e,b*.268+e,b*.248+e,a*.248+e,rim_col)
   mesh.q(a*.249+e,b*.249+e,b*.248+c,a*.248+c,BLACK)
   mesh.tri(c,b*.251+c,a*.251+c,CARBON)
   mesh.tri(e+p*.011,a*.069+e+p*.011,b*.069+e+p*.011,BLACK)
   mesh.tri(e+p*.016,a*.036+e+p*.016,b*.036+e+p*.016,col)
   if not low:
    mesh.q(a*.21+c+p*.001,b*.21+c+p*.001,b*.104+c+p*.001,a*.104+c+p*.001,METAL)
- var spokes=[7,5,10,8,6,9][id]
- for i in spokes:
-  var a=TAU*i/spokes
-  var e=Vector3(s*.158,0,0)
-  var l=Vector3(0,cos(a),sin(a))
-  var r=Vector3(0,cos(a+.24),sin(a+.24))
-  mesh.rail(e+l*.05,e+r*.259,.036,.035,CARBON)
-  mesh.rail(e+l*.067+Vector3.RIGHT*s*.012,e+l*.253+Vector3.RIGHT*s*.012,.017,.018,METAL)
+ var rim_style=int(visual_cfg.get("rim_style",-1))
+ var spokes=[7,5,10,8,6,9][id] if rim_style<0 else [5,7,10,14][clampi(rim_style,0,3)]
+ var e_hub=Vector3(s*.158,0,0)
+ var e_face=Vector3.RIGHT*s*.012
+ if rim_style==3:
+  # Multi-spoke mesh (14 spokes arranged as 7 crisp Y-pairs)
+  for i in 7:
+   var base_a=TAU*i/7.
+   for branch in [-1.,1.]:
+    var l=Vector3(0,cos(base_a+branch*.06),sin(base_a+branch*.06))
+    var r=Vector3(0,cos(base_a+branch*.22),sin(base_a+branch*.22))
+    mesh.rail(e_hub+l*.052,e_hub+r*.256,.020,.020,spoke_back)
+    mesh.rail(e_hub+l*.064+e_face,e_hub+r*.250+e_face,.012,.013,rim_col)
+ else:
+  var w_back=.044 if spokes<=5 else (.036 if spokes<=7 else .026)
+  var w_face=.023 if spokes<=5 else (.017 if spokes<=7 else .013)
+  var twist=.24 if spokes<=7 else .14
+  for i in spokes:
+   var a=TAU*i/spokes
+   var l=Vector3(0,cos(a),sin(a))
+   var r=Vector3(0,cos(a+twist),sin(a+twist))
+   mesh.rail(e_hub+l*.05,e_hub+r*.259,w_back,w_back-.001,spoke_back)
+   mesh.rail(e_hub+l*.067+e_face,e_hub+l*.253+e_face,w_face,w_face+.001,rim_col)
  mesh.make(spin,true)
  if not low:
   var fix=Batch.new(mat)
   fix.box(Vector3(s*.134,0.,.18),.014,.174,.069,Color(1.,.174,.03,.56))
   fix.make(w)
   calipers.append(w)
+func _prop(obj,key:String,fallback:float)->float:
+ var val=obj.get(key)
+ return float(val) if val!=null else fallback
 func drive(c):
  mat.set_shader_parameter("brake",1. if c.brake else 0.)
  mat.set_shader_parameter("boost",c.boost)
- body.rotation.z=clampf(-c.lateral*.0025,-.051,.051)
- body.rotation.x=clampf(c.accel*.0019,-.029,.024)
- body.position.y=sin(c.odometer*1.63)*.003-.015*c.slip
+ mat.set_shader_parameter("backfire",clampf(_prop(c,"backfire_pulse",0.),0.,1.))
+ var roll_v=c.get("roll_angle")
+ var pitch_v=c.get("pitch_angle")
+ var roll=clampf(float(roll_v)*1.15-c.lateral*.0012,-.095,.095) if roll_v!=null else clampf(-c.lateral*.0034,-.082,.082)
+ var pitch=clampf(float(pitch_v)*1.15+c.accel*.0008+c.boost*.012,-.068,.058) if pitch_v!=null else clampf(c.accel*.0026+c.boost*.014,-.055,.048)
+ var susp_raw=_prop(c,"susp_y",0.)
+ var air_v=c.get("airborne")
+ var susp=0. if (air_v!=null and bool(air_v)) else clampf(susp_raw*.55,-.065,.038)
+ body.rotation.z=roll
+ body.rotation.x=pitch
+ body.position.y=stance_drop+sin(c.odometer*1.63)*.003-.015*c.slip+susp
  for i in wheels:i.rotation.x=c.spin
  for i in fronts:i.rotation.y=-c.steering*clampf(.61/(1.+c.v*c.v*.005),.072,.61)
+func get_rear_wheel_positions()->Array:
+ var x=width-.116
+ return [Vector3(-x,.02,axle),Vector3(x,.02,axle)]
+func get_exhaust_positions()->Array:
+ var ex=EXHAUST_X[id]
+ var z=half+.085
+ var bxf=body.transform if body else Transform3D.IDENTITY
+ return [bxf*Vector3(-ex,.324,z),bxf*Vector3(ex,.324,z)]
+

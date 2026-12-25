@@ -10,6 +10,8 @@ var grid={}
 var junctions=[]
 var traps=[]
 var destinations=[]
+var drift_zones=[]
+var speed_zones=[]
 class Line:
  var pts=PackedVector3Array()
  var planar=PackedVector2Array()
@@ -94,8 +96,17 @@ func _init():
  make_course([[0,START],[1,0.,roads[1].total-50]],205.)
  make_course([[2,7],[5,roads[5].total,40]],155.)
  make_course([[0,START],[1],[2],[3],[4],[0,0.,START]],203.)
- traps=[[1,776.,255],[2,388.,135],[4,234.,130]]
+ traps=[[1,776.,220,255,295],[2,388.,115,135,165],[4,234.,115,135,165]]
  destinations=[[0,START],[1,137.],[2,20.],[4,35.],[6,33.],[5,33.]]
+ drift_zones=[
+  {"id":"dz_mountain","name":"云顶发卡弯","road":2,"start_d":520.,"end_d":1020.,"stars":[12000,24000,40000]},
+  {"id":"dz_sunset","name":"落日连续弯","road":3,"start_d":780.,"end_d":1260.,"stars":[11000,22000,36000]},
+  {"id":"dz_rainforest","name":"雨林山径弯","road":5,"start_d":150.,"end_d":710.,"stars":[10000,20000,34000]}
+ ]
+ speed_zones=[
+  {"id":"sz_coast","name":"椰林极速带","road":0,"start_d":75.,"end_d":240.,"stars":[150,195,240]},
+  {"id":"sz_bridge","name":"晴海大桥极速区","road":1,"start_d":220.,"end_d":720.,"stars":[220,265,310]}
+ ]
 func make_course(legs,spacing):
  var c=Line.new()
  for l in legs:

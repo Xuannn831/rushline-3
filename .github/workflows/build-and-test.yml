@@ -1,0 +1,132 @@
+name: Build and Test Rushline 3 Evolution
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.8-stable
+      GODOT_TEMPLATE_DIR: 4.8.stable
+      RELEASE_TAG: v3.5-evolution
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python and verify font glyph coverage
+        run: |
+          python3 -m pip install --upgrade fonttools
+          python3 test/font_check.py
+
+      - name: Install Godot 4.8-stable and export templates
+        run: |
+          set -euo pipefail
+          GODOT_DIR="$RUNNER_TEMP/godot"
+          TPL_DIR="$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+          mkdir -p "$GODOT_DIR" "$TPL_DIR"
+
+          curl -fSL --retry 3 \
+            -o "$GODOT_DIR/godot.zip" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -oq "$GODOT_DIR/godot.zip" -d "$GODOT_DIR"
+          mv "$GODOT_DIR/Godot_v${GODOT_VERSION}_linux.x86_64" "$GODOT_DIR/godot"
+          chmod +x "$GODOT_DIR/godot"
+          echo "$GODOT_DIR" >> "$GITHUB_PATH"
+
+          curl -fSL --retry 3 \
+            -o "$GODOT_DIR/templates.tpz" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -oq "$GODOT_DIR/templates.tpz" -d "$GODOT_DIR/tpl_extract"
+          cp -r "$GODOT_DIR/tpl_extract/templates/." "$TPL_DIR/"
+          test -f "$TPL_DIR/windows_release_x86_64.exe"
+          "$GODOT_DIR/godot" --version
+
+      - name: Import Godot project resources
+        run: |
+          set -euo pipefail
+          godot --headless --path rush --import
+          godot --headless --path rush --quit
+
+      - name: Run physics test
+        run: godot --headless --path rush -s ../test/physics.gd
+
+      - name: Run drive test
+        run: godot --headless --path rush -s ../test/drive.gd
+
+      - name: Run audio soundcheck test
+        run: godot --headless --audio-driver Dummy --path rush -s ../test/soundcheck.gd
+
+      - name: Run UI & race flows test
+        run: XDG_DATA_HOME="$(mktemp -d)" godot --headless --audio-driver Dummy --path rush -s ../test/flows.gd
+
+      - name: Run career progression & upgrade test
+        run: XDG_DATA_HOME="$(mktemp -d)" godot --headless --path rush -s ../test/progression.gd
+
+      - name: Run traffic, skills & zones test
+        run: XDG_DATA_HOME="$(mktemp -d)" godot --headless --path rush -s ../test/skills_traffic.gd
+
+      - name: Export Windows 64-bit release build
+        run: |
+          set -euo pipefail
+          mkdir -p win
+          godot --headless --path rush --export-release "Windows Desktop" ../win/Rushline.exe
+          test -s win/Rushline.exe
+          test -s win/Rushline.pck
+          ls -lh win/
+
+      - name: Package Windows and Source release archives
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/stage/Rushline/Licenses
+
+          cp win/Rushline.exe win/Rushline.pck README-中文.txt dist/stage/Rushline/
+          cp rush/assets/*.txt dist/stage/Rushline/Licenses/
+          (cd dist/stage && zip -r -9 ../Rushline-3-Evolution-Windows.zip Rushline)
+
+          mkdir -p dist/src/Rushline-3-Evolution
+          cp -r rush test scripts README-中文.txt BUILD.md .gitignore .github dist/src/Rushline-3-Evolution/
+          rm -rf dist/src/Rushline-3-Evolution/rush/.godot
+          find dist/src/Rushline-3-Evolution -name '__pycache__' -exec rm -rf {} +
+          (cd dist/src && zip -r -9 ../Rushline-3-Evolution-Source.zip Rushline-3-Evolution)
+
+          ls -lh dist/*.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rushline-3-Evolution-Release
+          path: |
+            dist/Rushline-3-Evolution-Windows.zip
+            dist/Rushline-3-Evolution-Source.zip
+          retention-days: 30
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="Rushline 3 Evolution (v3.5) — automated CI build verified with all 6 Godot 4.8 headless tests and 100% CJK UI font glyph coverage."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              dist/Rushline-3-Evolution-Windows.zip \
+              dist/Rushline-3-Evolution-Source.zip \
+              --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --title "Rushline 3 Evolution (${RELEASE_TAG})" \
+              --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/Rushline-3-Evolution-Windows.zip \
+              dist/Rushline-3-Evolution-Source.zip \
+              --title "Rushline 3 Evolution (${RELEASE_TAG})" \
+              --notes "${NOTES}"
+          fi
