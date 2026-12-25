@@ -862,16 +862,84 @@ func driving():
   stripe(633-w*.5,my,w,48,GLASS)
   txt(g.text,640,my+32,20,MINT,UI,1)
 
- minimap(c)
- gauge(c)
- if g.remind>0. and g.event<0 and speed<25.:
-  var hint="W/S 油门刹车   A/D 转向   Shift 氮气   C 视角   G 车库   M 地图   ESC 暂停"
-  if g.manual_gear:hint="W/S 油门刹车   Q/E 换挡   Shift 氮气   C 视角   G 车库   ESC 暂停"
-  stripe(270,635,740,43,GLASS)
-  txt(hint,640,663,16,W,UI,1)
- elif g.event<0:
-  var bar="Q/E 换挡   ·   C 视角   ·   F2 时段   ·   G 车库   ·   M 地图   ·   T/Y 赛事" if g.manual_gear else "C 视角   ·   F2 时段   ·   G 车库   ·   M 地图   ·   T/Y 赛事"
-  txt(bar,640,687,14,LABEL,UI,1)
+ if g.touch_ui:
+  draw_set_transform(Vector2(6.88,-160.24),0.,Vector2(.72,.72))
+  minimap(c)
+  draw_set_transform(Vector2(358.88,-181.36),0.,Vector2(.72,.72))
+  gauge(c)
+  draw_set_transform(Vector2.ZERO,0.,Vector2.ONE)
+  _draw_touch_controls()
+ else:
+  minimap(c)
+  gauge(c)
+  if g.remind>0. and g.event<0 and speed<25.:
+   var hint="W/S 油门刹车   A/D 转向   Shift 氮气   C 视角   G 车库   M 地图   ESC 暂停"
+   if g.manual_gear:hint="W/S 油门刹车   Q/E 换挡   Shift 氮气   C 视角   G 车库   ESC 暂停"
+   stripe(270,635,740,43,GLASS)
+   txt(hint,640,663,16,W,UI,1)
+  elif g.event<0:
+   var bar="Q/E 换挡   ·   C 视角   ·   F2 时段   ·   G 车库   ·   M 地图   ·   T/Y 赛事" if g.manual_gear else "C 视角   ·   F2 时段   ·   G 车库   ·   M 地图   ·   T/Y 赛事"
+   txt(bar,640,687,14,LABEL,UI,1)
+
+func touch_hold_zones()->Dictionary:
+ return {
+  "left":Rect2(40,526,152,136),
+  "right":Rect2(208,526,152,136),
+  "gas":Rect2(1078,514,158,152),
+  "brake":Rect2(916,548,144,118),
+  "hand":Rect2(916,422,144,108),
+  "nos":Rect2(1078,392,158,106),
+ }
+
+func touch_tap_zones()->Dictionary:
+ var out:Dictionary={
+  "pause":Rect2(394,654,66,42),
+  "cam":Rect2(468,654,66,42),
+  "time":Rect2(542,654,66,42),
+  "reset":Rect2(616,654,66,42),
+ }
+ if g.event<0:
+  out["garage"]=Rect2(690,654,66,42)
+  out["map"]=Rect2(764,654,66,42)
+  out["events"]=Rect2(838,654,66,42)
+ if g.manual_gear:
+  out["shift_up"]=Rect2(792,422,106,108)
+  out["shift_down"]=Rect2(792,548,106,118)
+ return out
+
+func _draw_touch_pad(r:Rect2,label:String,sub:String,active:bool,accent:Color):
+ var bg=Color(accent.r,accent.g,accent.b,.42) if active else Color(.03,.08,.15,.68)
+ var border=Color(accent.r,accent.g,accent.b,.96) if active else Color(accent.r,accent.g,accent.b,.52)
+ rect(r.position.x,r.position.y,r.size.x,r.size.y,bg)
+ draw_rect(r,border,false,3. if active else 2.)
+ var cx=r.position.x+r.size.x*.5
+ var cy=r.position.y+r.size.y*.5
+ if sub!="":
+  txt(label,cx,cy-2.,24,W,UI,1)
+  txt(sub,cx,cy+26.,14,W if active else accent,B,1)
+ else:
+  txt(label,cx,cy+9.,24,W,UI,1)
+
+func _draw_touch_controls():
+ var hz=touch_hold_zones()
+ _draw_touch_pad(hz["left"],"左转","<",g._touch_steer<-.1,SKY)
+ _draw_touch_pad(hz["right"],"右转",">",g._touch_steer>.1,SKY)
+ _draw_touch_pad(hz["gas"],"油门","GAS",g._touch_gas,MINT)
+ _draw_touch_pad(hz["brake"],"刹车","BRK",g._touch_brake,RED_WARN)
+ _draw_touch_pad(hz["hand"],"漂移","DRIFT",g._touch_hand,ACCENT)
+ var nos_col=SKY if g.c.nitro>.05 else Color("4a5a6a")
+ _draw_touch_pad(hz["nos"],"氮气","NITRO",g._touch_nos,nos_col)
+ var tz=touch_tap_zones()
+ if tz.has("shift_up"):
+  _draw_touch_pad(tz["shift_up"],"升挡","+",false,MINT)
+  _draw_touch_pad(tz["shift_down"],"降挡","-",false,LABEL)
+ var labels={"pause":"暂停","cam":"视角","time":"时段","reset":"复位","garage":"车库","map":"地图","events":"赛事"}
+ for k in ["pause","cam","time","reset","garage","map","events"]:
+  if not tz.has(k):continue
+  var r:Rect2=tz[k]
+  rect(r.position.x,r.position.y,r.size.x,r.size.y,Color(.04,.10,.18,.78))
+  draw_rect(r,Color(.62,.78,.92,.45),false,1.5)
+  txt(labels[k],r.position.x+r.size.x*.5,r.position.y+27.,15,W,UI,1)
 
 func _draw():
  targets.clear()

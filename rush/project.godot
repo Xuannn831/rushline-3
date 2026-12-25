@@ -19,6 +19,8 @@ window/vsync/vsync_mode=1
 
 [physics]
 common/physics_ticks_per_second=60
+[input_devices]
+pointing/emulate_mouse_from_touch=false
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"

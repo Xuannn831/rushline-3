@@ -4,3 +4,4 @@ win/
 dist/
 *.log
 __pycache__/
+web/

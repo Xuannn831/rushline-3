@@ -104,10 +104,18 @@ var fps_avg=0
 var fps_low=0
 var frame_sum=0
 var in_test=false
+var touch_ui=false
+var touch_points={}
+var _touch_steer=0.
+var _touch_gas=false
+var _touch_brake=false
+var _touch_hand=false
+var _touch_nos=false
 
 func _ready():
  get_tree().auto_accept_quit=false
  Engine.max_fps=30
+ touch_ui=DisplayServer.is_touchscreen_available() and not in_test
  cfg.load(SAVE)
  for k in ["quality","assist","feel","model","day","volume","skill","fullscreen","hood","paints"]:
   set(k,cfg.get_value("player",k,get(k)))
@@ -178,7 +186,7 @@ func save_settings():
  if cfg.save(SAVE)!=OK:message("无法写入本机存档")
 
 func set_full():
- if DisplayServer.get_name()=="headless":return
+ if DisplayServer.get_name()=="headless" or OS.has_feature("web"):return
  DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
  if not fullscreen:
   get_window().size=Vector2i(1280,720)
@@ -188,10 +196,11 @@ func set_quality():
  island.change(quality)
  vfx.set_quality(quality)
  if car:car.set_headlight_quality(quality)
- resolution_scale=minf(1.,720./maxf(720.,get_window().size.y))*[.8,1.,1.][quality]
+ var web_cap=.85 if OS.has_feature("web") else 1.
+ resolution_scale=minf(web_cap,720./maxf(720.,get_window().size.y))*[.8,1.,1.][quality]
  slow=0.
  get_viewport().scaling_3d_scale=resolution_scale
- get_viewport().msaa_3d=Viewport.MSAA_2X if quality==2 else Viewport.MSAA_DISABLED
+ get_viewport().msaa_3d=Viewport.MSAA_2X if (quality==2 and not OS.has_feature("web")) else Viewport.MSAA_DISABLED
 
 func tune():
  c.assist=assist
@@ -237,14 +246,24 @@ func message(s,sec=2.2):
  text=s
  msgtime=sec
 
+func _clear_touch():
+ touch_points.clear()
+ _touch_steer=0.
+ _touch_gas=false
+ _touch_brake=false
+ _touch_hand=false
+ _touch_nos=false
+
 func change(s):
  state=s
  last_frame=0
  row=0
  snap=true
  hitstop_timer=0.
+ _clear_touch()
  Engine.max_fps=60 if state=="drive" else 30
- Input.mouse_mode=Input.MOUSE_MODE_HIDDEN if s=="drive" else Input.MOUSE_MODE_VISIBLE
+ var hide_mouse=s=="drive" and not touch_ui and not OS.has_feature("web")
+ Input.mouse_mode=Input.MOUSE_MODE_HIDDEN if hide_mouse else Input.MOUSE_MODE_VISIBLE
  if s=="drive":remind=5.2
  if s=="garage":
   orbit=0.
@@ -514,11 +533,12 @@ func _physics_process(dt):
  if hitstop_timer>0.:
   hitstop_timer=maxf(0.,hitstop_timer-dt)
   return
- var x=float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
- var gas=Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)
- var stop=Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)
- var hand=Input.is_key_pressed(KEY_SPACE)
- var nos=Input.is_key_pressed(KEY_SHIFT)
+ var kb_x=float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+ var x=clampf(kb_x+_touch_steer,-1.,1.)
+ var gas=Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) or _touch_gas
+ var stop=Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN) or _touch_brake
+ var hand=Input.is_key_pressed(KEY_SPACE) or _touch_hand
+ var nos=Input.is_key_pressed(KEY_SHIFT) or _touch_nos
  for j in 2:
   if state=="drive":drive_step(dt*.5,x,gas,stop,hand,nos)
 
@@ -860,8 +880,69 @@ func activate(i):
     4:sub("settings")
     5:change("home")
 
+func _to_hud_pos(screen_pos:Vector2)->Vector2:
+ return hud.get_canvas_transform().affine_inverse()*screen_pos
+
+func _refresh_touch_controls():
+ var steer=0.
+ var gas=false
+ var brk=false
+ var hand=false
+ var nos=false
+ if state=="drive" and touch_ui:
+  var zones:Dictionary=hud.touch_hold_zones()
+  for p in touch_points.values():
+   if zones["left"].has_point(p):steer-=1.
+   elif zones["right"].has_point(p):steer+=1.
+   if zones["gas"].has_point(p):gas=true
+   if zones["brake"].has_point(p):brk=true
+   if zones["hand"].has_point(p):hand=true
+   if zones["nos"].has_point(p):nos=true
+ _touch_steer=clampf(steer,-1.,1.)
+ _touch_gas=gas
+ _touch_brake=brk
+ _touch_hand=hand
+ _touch_nos=nos
+
+func _trigger_touch_action(p:Vector2)->bool:
+ var acts:Dictionary=hud.touch_tap_zones()
+ for k in acts.keys():
+  if acts[k].has_point(p):
+   match k:
+    "pause":change("pause")
+    "cam":nav(KEY_C)
+    "time":nav(KEY_F2)
+    "reset":reset_car()
+    "garage":nav(KEY_G)
+    "map":nav(KEY_M)
+    "events":contest=false;sub("events")
+    "shift_up":
+     if manual_gear:c.shift_up()
+    "shift_down":
+     if manual_gear:c.shift_down()
+   return true
+ return false
+
 func _input(e):
- if e is InputEventKey and e.pressed and not e.echo:nav(e.keycode)
+ if e is InputEventScreenTouch:
+  if not in_test and not touch_ui:
+   touch_ui=true
+   Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+  var p=_to_hud_pos(e.position)
+  if state=="drive":
+   if e.pressed:
+    if not _trigger_touch_action(p):
+     touch_points[e.index]=p
+   else:
+    touch_points.erase(e.index)
+   _refresh_touch_controls()
+  elif e.pressed:
+   hud.point(p,true)
+ elif e is InputEventScreenDrag:
+  if state=="drive" and touch_points.has(e.index):
+   touch_points[e.index]=_to_hud_pos(e.position)
+   _refresh_touch_controls()
+ elif e is InputEventKey and e.pressed and not e.echo:nav(e.keycode)
  elif e is InputEventMouseButton and e.pressed and state!="drive":
   if e.button_index==MOUSE_BUTTON_LEFT:hud.point(hud.get_local_mouse_position(),true)
   elif e.button_index==MOUSE_BUTTON_RIGHT:back()
